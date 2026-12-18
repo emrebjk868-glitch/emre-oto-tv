@@ -24,6 +24,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -442,7 +443,7 @@ class MainActivity : AppCompatActivity() {
     private fun makeThemedAdapter(items: List<String>): ArrayAdapter<String> {
         val t = currentTheme()
         return object : ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, items) {
-            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
                 val v = super.getView(position, convertView, parent) as TextView
                 v.setTextColor(Color.WHITE)
                 v.textSize = 14f
