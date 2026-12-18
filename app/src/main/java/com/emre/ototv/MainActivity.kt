@@ -46,6 +46,7 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import org.json.JSONArray
 import kotlin.concurrent.thread
 
 data class AppTheme(val name: String, val bg: Int, val bar: Int, val accent: Int)
@@ -482,26 +483,91 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun openConn(urlStr: String): HttpURLConnection {
+        var current = urlStr
+        var redirects = 0
+        while (redirects < 5) {
+            val conn = URL(current).openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 15000
+            conn.readTimeout = 20000
+            conn.setRequestProperty("User-Agent", "IPTVSmartersPro")
+            conn.setRequestProperty("Accept", "*/*")
+            val code = conn.responseCode
+            if (code in listOf(301, 302, 303, 307, 308)) {
+                val loc = conn.getHeaderField("Location") ?: return conn
+                conn.disconnect()
+                current = if (loc.startsWith("http")) loc else URL(URL(current), loc).toString()
+                redirects++
+            } else {
+                return conn
+            }
+        }
+        return URL(current).openConnection() as HttpURLConnection
+    }
+
+    private fun tryXtreamJsonApi(m3uUrl: String): List<Channel> {
+        if (!m3uUrl.contains("/get.php?")) return emptyList()
+        return try {
+            val uri = Uri.parse(m3uUrl)
+            val host = "${uri.scheme}://${uri.authority}"
+            val user = uri.getQueryParameter("username") ?: return emptyList()
+            val pass = uri.getQueryParameter("password") ?: return emptyList()
+            val apiUrl = "$host/player_api.php?username=${URLEncoder.encode(user, "UTF-8")}&password=${URLEncoder.encode(pass, "UTF-8")}&action=get_live_streams"
+            val conn = openConn(apiUrl)
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return emptyList()
+            }
+            val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+            conn.disconnect()
+            val arr = JSONArray(body)
+            val out = mutableListOf<Channel>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val name = obj.optString("name", "Kanal ${i + 1}")
+                val id = obj.optString("stream_id", "")
+                if (id.isNotEmpty()) {
+                    out.add(Channel(name, "$host/live/$user/$pass/$id.m3u8"))
+                }
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     private fun loadM3uFromUrl(urlStr: String, silent: Boolean) {
         if (!silent) Toast.makeText(this, "Liste yükleniyor...", Toast.LENGTH_SHORT).show()
         thread {
             try {
-                val conn = URL(urlStr).openConnection() as HttpURLConnection
-                conn.connectTimeout = 10000
-                conn.readTimeout = 15000
-                val reader = BufferedReader(InputStreamReader(conn.inputStream))
+                val conn = openConn(urlStr)
+                val code = conn.responseCode
                 val parsed = mutableListOf<Channel>()
-                var pendingName: String? = null
-                reader.forEachLine { raw ->
-                    val line = raw.trim()
-                    if (line.startsWith("#EXTINF")) {
-                        pendingName = line.substringAfterLast(",").trim()
-                    } else if (line.startsWith("http")) {
-                        parsed.add(Channel(pendingName ?: "Kanal ${parsed.size + 1}", line))
-                        pendingName = null
+                if (code in 200..299) {
+                    val reader = BufferedReader(InputStreamReader(conn.inputStream))
+                    var pendingName: String? = null
+                    reader.forEachLine { raw ->
+                        val line = raw.trim()
+                        if (line.startsWith("#EXTINF")) {
+                            pendingName = line.substringAfterLast(",").trim()
+                        } else if (line.startsWith("http")) {
+                            parsed.add(Channel(pendingName ?: "Kanal ${parsed.size + 1}", line))
+                            pendingName = null
+                        }
+                    }
+                    reader.close()
+                }
+                conn.disconnect()
+
+                // get.php engelliyse / bos donerse Xtream JSON API dene
+                if (parsed.isEmpty()) {
+                    val apiList = tryXtreamJsonApi(urlStr)
+                    if (apiList.isNotEmpty()) {
+                        parsed.addAll(apiList)
                     }
                 }
-                reader.close()
+
                 runOnUiThread {
                     channels.clear()
                     channels.addAll(parsed)
@@ -513,12 +579,12 @@ class MainActivity : AppCompatActivity() {
                             showChannelDialog()
                         }
                     } else if (!silent) {
-                        Toast.makeText(this, "Kanal bulunamadı", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "Sunucu yanıtı: HTTP $code (Bilgi/liste kontrol et)", Toast.LENGTH_LONG).show()
                     }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    if (!silent) Toast.makeText(this, "Hata: ${e.message}", Toast.LENGTH_SHORT).show()
+                    if (!silent) Toast.makeText(this, "Bağlantı hatası: ${e.javaClass.simpleName}", Toast.LENGTH_LONG).show()
                 }
             }
         }
