@@ -1,0 +1,6 @@
+== SINIF SATIRI ==
+57:class MainActivity : AppCompatActivity() {
+== SATIR 0 SEVIYESINE INENLER ==
+900: derinlik 0 -> }
+== TOPLAM ==
+900 app/src/main/java/com/emre/ototv/MainActivity.kt

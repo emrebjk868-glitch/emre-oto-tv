@@ -1,0 +1,73 @@
+./app/src/main/java/com/emre/ototv/MainActivity.kt
+     1	
+     2	    override fun onDestroy() {
+     3	        abandonCarAudioFocus()
+     4	        exoPlayer?.release()
+     5	        exoPlayer = null
+     6	        super.onDestroy()
+     7	    }
+     8	
+     9	    @Suppress("DEPRECATION")
+    10	    override fun onBackPressed() {
+    11	        if (iptvSetupCard.visibility == View.VISIBLE) {
+    12	            iptvSetupCard.visibility = View.GONE
+    13	        } else if (controlBar.visibility == View.VISIBLE) {
+    14	            controlBar.visibility = View.GONE
+    15	        } else if (currentMode != "IPTV" && webView.canGoBack()) {
+    16	            webView.goBack()
+    17	        } else {
+    18	            super.onBackPressed()
+    19	        }
+    20	    }
+    21	}
+--- IMPORTLAR ---
+3:import android.annotation.SuppressLint
+4:import android.content.Context
+5:import android.content.Intent
+6:import android.graphics.Color
+7:import android.graphics.Typeface
+8:import android.graphics.drawable.GradientDrawable
+9:import android.media.AudioAttributes
+10:import android.media.AudioFocusRequest
+11:import android.media.AudioManager
+12:import android.net.Uri
+13:import android.os.Build
+14:import android.os.Bundle
+15:import android.os.Handler
+16:import android.os.Looper
+17:import android.speech.RecognizerIntent
+18:import android.text.Editable
+19:import android.text.TextWatcher
+20:import android.view.Gravity
+21:import android.view.View
+22:import android.view.WindowManager
+23:import android.webkit.WebChromeClient
+24:import android.webkit.WebSettings
+25:import android.webkit.WebView
+26:import android.webkit.WebViewClient
+27:import android.widget.ArrayAdapter
+28:import android.widget.Button
+29:import android.widget.EditText
+30:import android.widget.FrameLayout
+31:import android.widget.ImageView
+32:import android.widget.LinearLayout
+33:import android.widget.ListView
+34:import android.widget.TextView
+35:import android.widget.Toast
+36:import androidx.activity.result.contract.ActivityResultContracts
+37:import androidx.appcompat.app.AlertDialog
+38:import androidx.appcompat.app.AppCompatActivity
+39:import androidx.core.view.WindowCompat
+40:import androidx.core.view.WindowInsetsCompat
+41:import androidx.core.view.WindowInsetsControllerCompat
+42:import androidx.media3.common.MediaItem
+43:import androidx.media3.exoplayer.ExoPlayer
+44:import androidx.media3.ui.AspectRatioFrameLayout
+45:import androidx.media3.ui.PlayerView
+46:import org.json.JSONArray
+47:import java.io.BufferedReader
+48:import java.io.InputStreamReader
+49:import java.net.HttpURLConnection
+50:import java.net.URL
+51:import java.net.URLEncoder
+52:import kotlin.concurrent.thread
