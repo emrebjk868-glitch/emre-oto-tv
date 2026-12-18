@@ -598,7 +598,7 @@ class MainActivity : AppCompatActivity() {
         val rest = extinfLine.substring(idx + 12).trim()
         if (rest.isEmpty()) return "Genel"
         val quote = rest[0]
-        if (quote == '"' || quote == ''') {
+        if (quote == '"' || quote == '\'') {
             val end = rest.indexOf(quote, 1)
             if (end > 1) return rest.substring(1, end).trim().ifEmpty { "Genel" }
         }
