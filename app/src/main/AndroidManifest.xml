@@ -15,6 +15,10 @@
         android:theme="@style/Theme.EmreOtoTV"
         android:usesCleartextTraffic="true">
 
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"

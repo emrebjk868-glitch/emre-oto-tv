@@ -1,11 +1,16 @@
 package com.emre.ototv
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -75,6 +80,39 @@ class MainActivity : AppCompatActivity() {
     private val channels = mutableListOf<Channel>()
     private val prefs by lazy { getSharedPreferences("emre_oto_tv", MODE_PRIVATE) }
 
+    // Geri vites / arama / navigasyon sirasinda sesi otomatik kesip sonra devam ettirmek icin AudioFocus
+    private lateinit var audioManager: AudioManager
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var pausedByAudioFocus = false
+
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                if (currentMode == "IPTV") {
+                    if (exoPlayer?.isPlaying == true) {
+                        pausedByAudioFocus = true
+                        exoPlayer?.pause()
+                    }
+                } else {
+                    pausedByAudioFocus = true
+                    webView.evaluateJavascript("document.querySelectorAll('video,audio').forEach(function(m){m.pause();});", null)
+                }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (pausedByAudioFocus) {
+                    pausedByAudioFocus = false
+                    if (currentMode == "IPTV") {
+                        exoPlayer?.play()
+                    } else {
+                        webView.evaluateJavascript("document.querySelectorAll('video,audio').forEach(function(m){m.play().catch(function(){});});", null)
+                    }
+                }
+            }
+        }
+    }
+
     private val speechLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -92,6 +130,9 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         tamEkranModu()
+
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        requestCarAudioFocus()
 
         themeIndex = prefs.getInt("theme_idx", 0).coerceIn(0, themes.lastIndex)
 
@@ -189,6 +230,8 @@ class MainActivity : AppCompatActivity() {
 
         btnToggleMenu = makePillButton("☰ Menü") {
             controlBar.visibility = if (controlBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }.apply {
+            visibility = View.GONE
         }
         root.addView(
             btnToggleMenu,
@@ -198,19 +241,34 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
+        // Duzeltilmis Acilis Ekrani (Ortalama + ust katman + menuyu gizleme)
         splashOverlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            elevation = 100f
+
             val iv = ImageView(this@MainActivity).apply {
                 setImageResource(R.drawable.logo)
-                layoutParams = LinearLayout.LayoutParams(190, 190)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = LinearLayout.LayoutParams(220, 220).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                }
             }
             val tv = TextView(this@MainActivity).apply {
                 text = "Emre Oto TV"
-                textSize = 24f
+                textSize = 26f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.WHITE)
-                setPadding(0, 20, 0, 0)
+                gravity = Gravity.CENTER
+                textAlignment = View.TEXT_ALIGNMENT_CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = 20
+                }
             }
             addView(iv)
             addView(tv)
@@ -229,8 +287,39 @@ class MainActivity : AppCompatActivity() {
         Handler(Looper.getMainLooper()).postDelayed({
             splashOverlay.animate().alpha(0f).setDuration(300).withEndAction {
                 splashOverlay.visibility = View.GONE
+                btnToggleMenu.visibility = View.VISIBLE
             }.start()
         }, 1200)
+    }
+
+    private fun requestCarAudioFocus() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                .build()
+            audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener(audioFocusListener)
+                .build()
+            audioFocusRequest?.let { audioManager.requestAudioFocus(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(
+                audioFocusListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN
+            )
+        }
+    }
+
+    private fun abandonCarAudioFocus() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.abandonAudioFocus(audioFocusListener)
+        }
     }
 
     private fun buildIptvSetupCard(): LinearLayout {
@@ -243,6 +332,7 @@ class MainActivity : AppCompatActivity() {
                 textSize = 20f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
                 setPadding(0, 0, 0, 18)
             }
             val btnM3u = makePillButton("M3U URL Gir") { showM3uDialog() }
@@ -334,6 +424,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun playChannel(ch: Channel) {
+        requestCarAudioFocus()
         ensurePlayer()
         iptvSetupCard.visibility = View.GONE
         btnChannels.visibility = View.VISIBLE
@@ -515,6 +606,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        abandonCarAudioFocus()
         exoPlayer?.release()
         exoPlayer = null
         super.onDestroy()

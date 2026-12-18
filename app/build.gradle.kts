@@ -11,11 +11,29 @@ android {
         applicationId = "com.emre.ototv"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = 4
+        versionName = "2.2.0"
+    }
+
+    signingConfigs {
+        create("fixedDebug") {
+            val ks = file("emre_fixed.jks")
+            if (ks.exists()) {
+                storeFile = ks
+                storePassword = "emreototvpassword"
+                keyAlias = "emrekey"
+                keyPassword = "emreototvpassword"
+            }
+        }
     }
 
     buildTypes {
+        getByName("debug") {
+            val ks = file("emre_fixed.jks")
+            if (ks.exists()) {
+                signingConfig = signingConfigs.getByName("fixedDebug")
+            }
+        }
         release {
             isMinifyEnabled = false
         }

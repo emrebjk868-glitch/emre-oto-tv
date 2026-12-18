@@ -18,6 +18,12 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Sabit debug keystore cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: emre-oto-tv-fixed-debug-keystore-v1
+
       - name: Gradle 8.7 kur
         uses: gradle/actions/setup-gradle@v4
         with:
