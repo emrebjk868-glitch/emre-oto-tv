@@ -11,8 +11,8 @@ android {
         applicationId = "com.emre.ototv"
         minSdk = 24
         targetSdk = 34
-        versionCode = 8
-        versionName = "2.5.0"
+        versionCode = 9
+        versionName = "2.6.0"
     }
 
     signingConfigs {
@@ -49,10 +49,12 @@ android {
 }
 
 dependencies {
+    implementation("androidx.media3:media3-datasource:1.4.1")
     implementation("androidx.car.app:app:1.4.0")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
     implementation("androidx.media3:media3-ui:1.4.1")
+    implementation("androidx.media3:media3-session:1.4.1")
 }

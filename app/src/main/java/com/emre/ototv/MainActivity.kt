@@ -1,8 +1,11 @@
 package com.emre.ototv
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -19,12 +22,12 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -34,16 +37,25 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
-import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.google.common.util.concurrent.ListenableFuture
 import org.json.JSONArray
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -55,6 +67,7 @@ import kotlin.concurrent.thread
 data class AppTheme(val name: String, val bg: Int, val bar: Int, val accent: Int)
 data class Channel(val name: String, val url: String, val group: String = "Genel")
 
+@OptIn(UnstableApi::class)
 class MainActivity : AppCompatActivity() {
 
     private val themes = listOf(
@@ -67,6 +80,9 @@ class MainActivity : AppCompatActivity() {
     private var themeIndex = 0
     private var zoomCover = true
     private var currentMode = "YT"
+    private var uiRetryCount = 0
+    private val maxUiRetries = 3
+    private val uiHandler = Handler(Looper.getMainLooper())
 
     private lateinit var root: FrameLayout
     private lateinit var webView: WebView
@@ -81,43 +97,77 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnTheme: Button
     private lateinit var splashOverlay: LinearLayout
 
-    private var exoPlayer: ExoPlayer? = null
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var mediaController: MediaController? = null
+    private var pendingChannelIdx = -1
+
     private val channels = mutableListOf<Channel>()
     private var currentChannelIdx = -1
     private var selectedGroup: String? = null
     private val prefs by lazy { getSharedPreferences("emre_oto_tv", MODE_PRIVATE) }
 
     private lateinit var audioManager: AudioManager
-    private var audioFocusRequest: AudioFocusRequest? = null
-    private var pausedByAudioFocus = false
+    private var webFocusRequest: AudioFocusRequest? = null
+    private var webPausedByFocus = false
+    private var webDuckedByFocus = false
 
-    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                if (currentMode == "IPTV") {
-                    if (exoPlayer?.isPlaying == true) {
-                        pausedByAudioFocus = true
-                        exoPlayer?.pause()
-                    }
-                } else {
-                    pausedByAudioFocus = true
-                    webView.evaluateJavascript("document.querySelectorAll('video,audio').forEach(function(m){m.pause();});", null)
-                }
+    private val playerListener = object : Player.Listener {
+        override fun onPlayerError(error: PlaybackException) {
+            if (currentMode != "IPTV" || currentChannelIdx !in channels.indices) return
+            if (uiRetryCount < maxUiRetries) {
+                uiRetryCount++
+                val msg = "Yayın koptu, yeniden bağlanılıyor ($uiRetryCount/$maxUiRetries)..."
+                tvChannelBadge.text = msg
+                tvChannelBadge.visibility = View.VISIBLE
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+            } else {
+                val msg = "Yayın açılamadı (${error.errorCodeName})"
+                tvChannelBadge.text = msg
+                tvChannelBadge.visibility = View.VISIBLE
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
             }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                if (pausedByAudioFocus) {
-                    pausedByAudioFocus = false
-                    if (currentMode == "IPTV") {
-                        exoPlayer?.play()
-                    } else {
-                        webView.evaluateJavascript("document.querySelectorAll('video,audio').forEach(function(m){m.play().catch(function(){});});", null)
-                    }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_READY) {
+                uiRetryCount = 0
+                if (currentChannelIdx in channels.indices) {
+                    val ch = channels[currentChannelIdx]
+                    tvChannelBadge.text = "${ch.group} • ${ch.name}"
+                    tvChannelBadge.visibility = View.VISIBLE
                 }
             }
         }
     }
+
+    private val webFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        if (currentMode == "IPTV") return@OnAudioFocusChangeListener
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                webPausedByFocus = true
+                pauseWebMedia()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                webDuckedByFocus = true
+                setWebMediaVolume(0.2f)
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (webDuckedByFocus) {
+                    webDuckedByFocus = false
+                    setWebMediaVolume(1.0f)
+                }
+                if (webPausedByFocus) {
+                    webPausedByFocus = false
+                    resumeWebMedia()
+                }
+            }
+        }
+    }
+
+    private val notifPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* Bildirim izni verildi veya reddedildi; oynatma her durumda calisir */ }
 
     private val speechLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -138,9 +188,15 @@ class MainActivity : AppCompatActivity() {
         tamEkranModu()
 
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        requestCarAudioFocus()
-
         themeIndex = prefs.getInt("theme_idx", 0).coerceIn(0, themes.lastIndex)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
 
         root = FrameLayout(this)
 
@@ -172,7 +228,11 @@ class MainActivity : AppCompatActivity() {
             setShowPreviousButton(false)
             setShowNextButton(false)
             controllerShowTimeoutMs = 3500
-            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            resizeMode = if (zoomCover) {
+                AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            } else {
+                AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
         }
         iptvContainer.addView(playerView, FrameLayout.LayoutParams(-1, -1))
 
@@ -220,7 +280,7 @@ class MainActivity : AppCompatActivity() {
         val btnMusic = makePillButton("Müzik") { switchMode("MUSIC") }
         val btnIptv = makePillButton("IPTV") { switchMode("IPTV") }
         val btnVoice = makePillButton("🎤") { startVoiceSearch() }
-        btnFit = makePillButton("Sığdır") {
+        btnFit = makePillButton(if (zoomCover) "Sığdır" else "Doldur") {
             zoomCover = !zoomCover
             btnFit.text = if (zoomCover) "Sığdır" else "Doldur"
             ekraniDoldurEnjekteEt()
@@ -234,6 +294,7 @@ class MainActivity : AppCompatActivity() {
             themeIndex = (themeIndex + 1) % themes.size
             prefs.edit().putInt("theme_idx", themeIndex).apply()
             applyTheme()
+            ekraniDoldurEnjekteEt()
             Toast.makeText(this, "Tema: ${themes[themeIndex].name}", Toast.LENGTH_SHORT).show()
         }
 
@@ -303,16 +364,35 @@ class MainActivity : AppCompatActivity() {
 
         setContentView(root)
         applyTheme()
-        webView.loadUrl("https://m.youtube.com")
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    iptvSetupCard.visibility == View.VISIBLE -> iptvSetupCard.visibility = View.GONE
+                    controlBar.visibility == View.VISIBLE -> controlBar.visibility = View.GONE
+                    currentMode != "IPTV" && webView.canGoBack() -> webView.goBack()
+                    else -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
+                }
+            }
+        })
 
         val savedM3u = prefs.getString("m3u_url", null)
         if (!savedM3u.isNullOrBlank()) {
             loadM3uFromUrl(savedM3u, silent = true)
         }
 
-        intent?.getStringExtra("start_mode")?.let { switchMode(it) }
+        val startMode = intent?.getStringExtra("start_mode")
+        if (startMode != null) {
+            switchMode(startMode)
+        } else {
+            requestWebAudioFocus()
+            webView.loadUrl("https://m.youtube.com")
+        }
 
-        Handler(Looper.getMainLooper()).postDelayed({
+        uiHandler.postDelayed({
             splashOverlay.animate().alpha(0f).setDuration(300).withEndAction {
                 splashOverlay.visibility = View.GONE
                 btnToggleMenu.visibility = View.VISIBLE
@@ -320,37 +400,120 @@ class MainActivity : AppCompatActivity() {
         }, 1200)
     }
 
-    private fun currentTheme(): AppTheme = themes[themeIndex]
+    override fun onStart() {
+        super.onStart()
+        connectMediaController()
+    }
 
-    private fun requestCarAudioFocus() {
+    override fun onStop() {
+        playerView.player = null
+        mediaController?.removeListener(playerListener)
+        mediaController = null
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
+        super.onStop()
+    }
+
+    private fun connectMediaController() {
+        if (controllerFuture != null) return
+        val token = SessionToken(this, ComponentName(this, EmrePlaybackService::class.java))
+        val future = MediaController.Builder(this, token).buildAsync()
+        controllerFuture = future
+        future.addListener({
+            try {
+                val controller = future.get()
+                mediaController = controller
+                playerView.player = controller
+                controller.addListener(playerListener)
+
+                if (pendingChannelIdx in channels.indices) {
+                    val idx = pendingChannelIdx
+                    pendingChannelIdx = -1
+                    playChannelOnController(controller, idx)
+                } else if (currentMode == "IPTV" && controller.currentMediaItem != null) {
+                    val meta = controller.mediaMetadata
+                    val title = meta.displayTitle?.toString() ?: meta.title?.toString()
+                    val group = meta.subtitle?.toString() ?: meta.artist?.toString()
+                    if (!title.isNullOrBlank()) {
+                        iptvSetupCard.visibility = View.GONE
+                        btnChannels.visibility = View.VISIBLE
+                        tvChannelBadge.text = if (!group.isNullOrBlank()) "$group • $title" else title
+                        tvChannelBadge.visibility = View.VISIBLE
+                    }
+                }
+            } catch (_: Exception) {
+                Toast.makeText(this, "Oynatma servisi başlatılamadı", Toast.LENGTH_SHORT).show()
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun stopIptvPlayback() {
+        pendingChannelIdx = -1
+        uiRetryCount = 0
+        mediaController?.run {
+            pause()
+            clearMediaItems()
+        }
+        tvChannelBadge.visibility = View.GONE
+    }
+
+    private fun pauseWebMedia() {
+        webView.evaluateJavascript(
+            "document.querySelectorAll('video,audio').forEach(function(m){m.pause();});",
+            null
+        )
+    }
+
+    private fun resumeWebMedia() {
+        webView.evaluateJavascript(
+            "document.querySelectorAll('video,audio').forEach(function(m){m.play().catch(function(){});});",
+            null
+        )
+    }
+
+    private fun setWebMediaVolume(vol: Float) {
+        webView.evaluateJavascript(
+            "document.querySelectorAll('video,audio').forEach(function(m){m.volume=$vol;});",
+            null
+        )
+    }
+
+    private fun requestWebAudioFocus() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val attrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
                 .build()
-            audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(attrs)
-                .setOnAudioFocusChangeListener(audioFocusListener)
+                .setWillPauseWhenDucked(false)
+                .setOnAudioFocusChangeListener(webFocusListener)
                 .build()
-            audioFocusRequest?.let { audioManager.requestAudioFocus(it) }
+            webFocusRequest = req
+            audioManager.requestAudioFocus(req)
         } else {
             @Suppress("DEPRECATION")
             audioManager.requestAudioFocus(
-                audioFocusListener,
+                webFocusListener,
                 AudioManager.STREAM_MUSIC,
                 AudioManager.AUDIOFOCUS_GAIN
             )
         }
     }
 
-    private fun abandonCarAudioFocus() {
+    private fun abandonWebAudioFocus() {
+        webPausedByFocus = false
+        webDuckedByFocus = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            webFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            webFocusRequest = null
         } else {
             @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(audioFocusListener)
+            audioManager.abandonAudioFocus(webFocusListener)
         }
     }
+
+    private fun currentTheme(): AppTheme = themes[themeIndex]
 
     private fun buildIptvSetupCard(): LinearLayout {
         return LinearLayout(this).apply {
@@ -468,10 +631,12 @@ class MainActivity : AppCompatActivity() {
         currentMode = mode
         controlBar.visibility = View.GONE
         if (mode == "IPTV") {
+            pauseWebMedia()
             webView.onPause()
+            abandonWebAudioFocus()
             webView.visibility = View.GONE
             iptvContainer.visibility = View.VISIBLE
-            ensurePlayer()
+            connectMediaController()
             if (channels.isEmpty()) {
                 iptvSetupCard.visibility = View.VISIBLE
                 btnChannels.visibility = View.GONE
@@ -479,40 +644,66 @@ class MainActivity : AppCompatActivity() {
             } else {
                 iptvSetupCard.visibility = View.GONE
                 btnChannels.visibility = View.VISIBLE
-                if (currentChannelIdx < 0) {
+                val activeItem = mediaController?.currentMediaItem
+                if (currentChannelIdx < 0 && activeItem == null) {
                     showCategoryDialog()
                 }
             }
         } else {
-            exoPlayer?.pause()
+            stopIptvPlayback()
             iptvContainer.visibility = View.GONE
             webView.visibility = View.VISIBLE
             webView.onResume()
+            requestWebAudioFocus()
             val targetUrl = if (mode == "MUSIC") "https://music.youtube.com" else "https://m.youtube.com"
             webView.loadUrl(targetUrl)
         }
     }
 
-    private fun ensurePlayer() {
-        if (exoPlayer == null) {
-            exoPlayer = ExoPlayer.Builder(this).build()
-            playerView.player = exoPlayer
+    private fun playChannel(index: Int) {
+        if (index !in channels.indices) return
+        currentMode = "IPTV"
+        pauseWebMedia()
+        webView.onPause()
+        abandonWebAudioFocus()
+        webView.visibility = View.GONE
+        iptvContainer.visibility = View.VISIBLE
+
+        val controller = mediaController
+        if (controller != null) {
+            playChannelOnController(controller, index)
+        } else {
+            pendingChannelIdx = index
+            connectMediaController()
         }
     }
 
-    private fun playChannel(index: Int) {
+    private fun playChannelOnController(controller: MediaController, index: Int) {
         if (index !in channels.indices) return
+        uiRetryCount = 0
         currentChannelIdx = index
         val ch = channels[index]
-        requestCarAudioFocus()
-        ensurePlayer()
         iptvSetupCard.visibility = View.GONE
         btnChannels.visibility = View.VISIBLE
         tvChannelBadge.text = "${ch.group} • ${ch.name}"
         tvChannelBadge.visibility = View.VISIBLE
-        exoPlayer?.setMediaItem(MediaItem.fromUri(Uri.parse(ch.url)))
-        exoPlayer?.prepare()
-        exoPlayer?.playWhenReady = true
+
+        val item = MediaItem.Builder()
+            .setMediaId("ch_$index")
+            .setUri(Uri.parse(ch.url))
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(ch.name)
+                    .setDisplayTitle(ch.name)
+                    .setArtist(ch.group)
+                    .setSubtitle(ch.group)
+                    .build()
+            )
+            .build()
+
+        controller.setMediaItem(item)
+        controller.prepare()
+        controller.play()
         Toast.makeText(this, ch.name, Toast.LENGTH_SHORT).show()
     }
 
@@ -841,9 +1032,12 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         }
-        currentMode = if (currentMode == "MUSIC") "MUSIC" else "YT"
+        stopIptvPlayback()
         iptvContainer.visibility = View.GONE
         webView.visibility = View.VISIBLE
+        webView.onResume()
+        requestWebAudioFocus()
+        currentMode = if (currentMode == "MUSIC") "MUSIC" else "YT"
         val url = if (currentMode == "MUSIC") {
             "https://music.youtube.com/search?q=$enc"
         } else {
@@ -854,6 +1048,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun ekraniDoldurEnjekteEt() {
         val fitMode = if (zoomCover) "cover" else "contain"
+        val bgHex = String.format("#%06X", 0xFFFFFF and currentTheme().bg)
         val js = """
             (function() {
                 var style = document.getElementById('emre-oto-style');
@@ -862,7 +1057,7 @@ class MainActivity : AppCompatActivity() {
                     style.id = 'emre-oto-style';
                     document.head.appendChild(style);
                 }
-                style.innerHTML = 'video, .html5-main-video { object-fit: $fitMode !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; } html, body { background: #0A0A0F !important; margin: 0 !important; padding: 0 !important; overflow-x: hidden !important; }';
+                style.innerHTML = 'video, .html5-main-video { object-fit: $fitMode !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; } html, body { background: $bgHex !important; margin: 0 !important; padding: 0 !important; overflow-x: hidden !important; }';
             })();
         """.trimIndent()
         webView.evaluateJavascript(js, null)
@@ -876,7 +1071,6 @@ class MainActivity : AppCompatActivity() {
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
     }
 
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -889,22 +1083,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        abandonCarAudioFocus()
-        exoPlayer?.release()
-        exoPlayer = null
+        uiHandler.removeCallbacksAndMessages(null)
+        abandonWebAudioFocus()
         super.onDestroy()
-    }
-
-    @Suppress("DEPRECATION")
-    override fun onBackPressed() {
-        if (iptvSetupCard.visibility == View.VISIBLE) {
-            iptvSetupCard.visibility = View.GONE
-        } else if (controlBar.visibility == View.VISIBLE) {
-            controlBar.visibility = View.GONE
-        } else if (currentMode != "IPTV" && webView.canGoBack()) {
-            webView.goBack()
-        } else {
-            super.onBackPressed()
-        }
     }
 }

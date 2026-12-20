@@ -1,0 +1,5 @@
+apk/
+*.apk
+hata*.txt
+.gradle/
+**/build/
