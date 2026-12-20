@@ -65,7 +65,7 @@ class MainActivity : AppCompatActivity() {
     )
 
     private var themeIndex = 0
-    private var zoomCover = false
+    private var zoomCover = true
     private var currentMode = "YT"
 
     private lateinit var root: FrameLayout
@@ -309,6 +309,8 @@ class MainActivity : AppCompatActivity() {
         if (!savedM3u.isNullOrBlank()) {
             loadM3uFromUrl(savedM3u, silent = true)
         }
+
+        intent?.getStringExtra("start_mode")?.let { switchMode(it) }
 
         Handler(Looper.getMainLooper()).postDelayed({
             splashOverlay.animate().alpha(0f).setDuration(300).withEndAction {
@@ -872,6 +874,13 @@ class MainActivity : AppCompatActivity() {
         controller.hide(WindowInsetsCompat.Type.systemBars())
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
+
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra("start_mode")?.let { switchMode(it) }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
